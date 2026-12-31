@@ -2,6 +2,14 @@
 
 供 Runner 编译 OpenWrt 固件和插件的 Ubuntu 26.04 镜像，运行平台为 `linux/amd64`。
 
+## 自动验证与发布
+
+[GitHub Actions](.github/workflows/docker-build.yml) 每月 2 日 00:00 UTC 运行，也可手动触发。手动选择其他分支可单独测试，只有默认分支能更新 `latest`。
+
+工作流只构建一次镜像。它以 Runner 的 `1000:1000` 身份启动候选镜像，下载并校验 25.12 系列最新正式版的 x86/64 SDK，使用 SDK 指定的 packages feed 构建[测试包](tests/builder-check/Makefile)。验证脚本校验并解开 APK，用 SDK 的 musl 分别运行其中的 Go 和 Rust 程序。
+
+全部通过后才登录 GHCR，将验证过的同一镜像标记为 `latest` 并推送。下载、编译或运行失败时，原有 `latest` 保持不变。修复问题后可在 Actions 中手动重跑。测试不需要私有仓库或签名密钥。
+
 ## 固件和 SDK 构建
 
 镜像为 OpenWrt 25.12 的 x86/64 musl 目标预装 Rust 1.96.0 和 Go 1.26.12。先更新 Runner 使用的镜像，再启用依赖 `openwrt-defconfig` 的构建脚本。

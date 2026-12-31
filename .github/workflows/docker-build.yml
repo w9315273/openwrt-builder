@@ -5,14 +5,21 @@ on:
     - cron: '0 0 2 * *'
   workflow_dispatch: {}
 
+# 手动和定时构建共用一个发布队列, 避免同时更新 latest.
+concurrency:
+  group: openwrt-builder-latest
+  cancel-in-progress: false
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  CANDIDATE: openwrt-builder:check-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   build-and-push:
-    name: 🏗️ 构建并推送
+    name: 🏗️ 构建, 验证并推送
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -20,13 +27,8 @@ jobs:
     steps:
       - name: 📥 检出代码
         uses: actions/checkout@v7
-
-      - name: 🔑 登录 GitHub Container Registry
-        uses: docker/login-action@v4
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
 
       - name: 🏷️ 设置镜像元数据
         id: meta
@@ -41,11 +43,46 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
 
-      - name: 🐳 构建并推送
+      - name: 🐳 构建本地候选镜像
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          pull: true
+          load: true
+          push: false
+          tags: ${{ env.CANDIDATE }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      - name: 🧪 验证 OpenWrt SDK 中的 Rust 和 Go
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(docker image inspect --format '{{.Id}}' "$CANDIDATE")
+          docker run --rm --pull=never --user 1000:1000 \
+            --cap-drop=ALL --security-opt=no-new-privileges \
+            --mount type=bind,source="$PWD/tests",target=/tests,readonly \
+            "$image" env -i HOME=/tmp USER=ubuntu PATH=/usr/local/bin:/usr/bin:/bin \
+            LANG=C.UTF-8 bash /tests/verify.sh
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: 🔑 登录 GitHub Container Registry
+        if: success() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 用验证通过的镜像 ID 发布, 避免重新构建时基础镜像或依赖发生变化.
+      - name: 🚀 更新 latest
+        if: success() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        shell: bash
+        env:
+          VERIFIED_IMAGE: ${{ steps.verify.outputs.image }}
+          RELEASE: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          docker tag "$VERIFIED_IMAGE" "$RELEASE"
+          docker push "$RELEASE"
