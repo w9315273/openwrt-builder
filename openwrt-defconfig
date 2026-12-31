@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() { echo "错误: $*" >&2; exit 1; }
+
+cache=${1:-}
+[[ "$cache" =~ ^/[a-zA-Z0-9_./+-]+$ ]] || die "请指定不含空格的 Go 缓存绝对路径."
+[[ -f .config && ! -L .config ]] || die "请先在源码或 SDK 根目录准备 .config."
+openwrt-use-rust
+GOTOOLCHAIN=local /opt/go/bin/go version
+mkdir -p -- "$cache"
+
+# 只替换引导阶段, 最终 Go 版本和交叉编译参数仍由 packages feed 管理.
+sed -i -E '/^(# )?CONFIG_GOLANG_(EXTERNAL_BOOTSTRAP_ROOT|BUILD_BOOTSTRAP|BUILD_CACHE_DIR)(=| is not set$)/d' .config
+options=(
+    'CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="/opt/go"'
+    '# CONFIG_GOLANG_BUILD_BOOTSTRAP is not set'
+    "CONFIG_GOLANG_BUILD_CACHE_DIR=\"$cache\""
+)
+printf '\n%s\n' "${options[@]}" >> .config
+make defconfig
+
+# 防止 feed 变更后 Kconfig 静默丢弃选项, 导致每个工作区重新编译引导链.
+for option in "${options[@]}"; do
+    grep -Fxq -- "$option" .config || die "配置未生效: $option"
+done

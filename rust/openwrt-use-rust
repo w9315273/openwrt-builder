@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() { echo "错误: $*" >&2; exit 1; }
+
+feed=feeds/packages/lang/rust
+link=package/feeds/packages/rust
+provider=/usr/local/share/openwrt-builder/rust
+[[ -f "$provider/Makefile" ]] || die "请在包含 Rust 构建规则的 openwrt-builder 镜像中执行."
+[[ -f include/host-build.mk && -f "$feed/Makefile" && -L "$link" ]] ||
+    die "请在 OpenWrt 源码或 SDK 根目录执行, 并先安装 packages feed 的 rust 包."
+[[ "$link" -ef "$feed" || "$link" -ef "$provider" ]] ||
+    die "$link 已指向其他目录, 保留原链接."
+
+# 每次构建都检查版本, 避免旧的 host 构建标记掩盖镜像与 feed 的差异.
+version=$(sed -n 's/^PKG_VERSION:=//p' "$feed/Makefile")
+for tool in rustc cargo rustdoc; do
+    actual=$("/opt/rust/bin/$tool" --version | cut -d' ' -f2)
+    [[ "$actual" == "$version" ]] || die "feed 要求 Rust $version, 镜像中的 $tool 为 $actual."
+done
+target=x86_64-unknown-linux-musl
+libdir=$(/opt/rust/bin/rustc --print target-libdir --target "$target")
+compgen -G "$libdir/libstd-*.rlib" >/dev/null || die "缺少 $target 标准库."
+
+# 只替换已核对过的宿主工具配方, 保留上游交叉编译参数和所有插件依赖.
+expected=87c0dfcefd6bb749f7777c050c90f6dad186c74e470436d901e27b38f8147461
+printf '%s  %s\n' "$expected" "$feed/Makefile" | sha256sum --check --status ||
+    die "上游 rust/host 配方已变化, 请先核对兼容性."
+[[ -f "$feed/rust-values.mk" && -f "$feed/rust-package.mk" && -f "$feed/Config.in" ]] ||
+    die "packages feed 的 Rust 构建文件不完整."
+
+if [[ ! "$link" -ef "$provider" ]]; then
+    ln -sfnT "$provider" "$link"
+fi
+echo "已启用预装 Rust $version ($target)."
